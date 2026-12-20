@@ -146,8 +146,8 @@ it.effect("names unnamed nodes in the order a model numbers them, not in documen
 
 it.effect("keeps a scene node's name and numbers an off-scene node that shares it by its own position", () =>
   Effect.gen(function* () {
-    // Node names are the scene's first, so the scene's Arm keeps its name and the off-scene Arm,
-    // second in the document, is numbered by its place among all nodes.
+    // The off-scene Arm comes first in the document, but the scene's nodes are numbered first, so
+    // the scene's Arm keeps its name and the off-scene Arm is numbered by its place, 1, among all nodes.
     const document = new Document()
     const offScene = document.createNode("Arm")
     const sceneArm = document.createNode("Arm")
@@ -169,6 +169,7 @@ it.effect("keeps a scene node's name and numbers an off-scene node that shares i
       )
     const clips = yield* readClips(document)
     expect(clips.nodes).toEqual(["Arm", "Arm [1]"])
+    expect(clips.clips["Move"]?.tracks[0]?.node).toBe(1)
   }),
 )
 
