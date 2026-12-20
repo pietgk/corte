@@ -303,6 +303,14 @@ it.effect("renders a model playing a clip from another file through the prepared
     const rest = yield* drawnX(false)
     const moved = yield* drawnX(true)
     expect(moved - rest).toBeCloseTo(1, 5)
+    // Inspection poses the same model through the same sample the renderer drew: its Arm moves by the same amount.
+    const mesh = yield* Space.read(actor)
+    const clipSet = yield* Space.readClip(wave)
+    const inspectedX = (controls: Controls) => Result.getOrThrow(pose(mesh, controls, "actor")).nodes[0]?.matrix[12]
+    const inspectedMove =
+      (inspectedX({ animation: { clip: "Step", from: clipSet, time: 0.5 } }) ?? Number.NaN) -
+      (inspectedX({}) ?? Number.NaN)
+    expect(moved - rest).toBeCloseTo(inspectedMove, 5)
   }).pipe(Effect.scoped, Effect.provide(services)),
 )
 
