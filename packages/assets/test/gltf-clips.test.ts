@@ -114,3 +114,32 @@ it.effect("reads a .gltf clip file's JSON with its buffer embedded", () =>
     expect(clips.clips["Move"]?.tracks[0]?.values).toEqual(moves)
   }),
 )
+
+// A reviewer's case: unnamed nodes whose child is listed before its root. The model reader numbers
+// the root first, so the clip file must too, or "node 0" would name two different nodes.
+it.effect("names unnamed nodes in the order a model numbers them, not in document order", () =>
+  Effect.gen(function* () {
+    const document = new Document()
+    const buffer = document.createBuffer()
+    const child = document.createNode("")
+    const root = document.createNode("")
+    root.addChild(child)
+    document.createScene().addChild(root)
+    const times = document.createAccessor().setBuffer(buffer).setType("SCALAR").setArray(Float32Array.of(0, 1))
+    const values = document
+      .createAccessor()
+      .setBuffer(buffer)
+      .setType("VEC3")
+      .setArray(Float32Array.of(0, 0, 0, 1, 0, 0))
+    const sampler = document.createAnimationSampler().setInput(times).setOutput(values)
+    document
+      .createAnimation("Move")
+      .addSampler(sampler)
+      .addChannel(
+        document.createAnimationChannel().setTargetNode(child).setTargetPath("translation").setSampler(sampler),
+      )
+    const clips = yield* bytesOf(document).pipe(Effect.flatMap((bytes) => glbClips(bytes)))
+    expect(clips.nodes).toEqual(["node 0", "node 1"])
+    expect(clips.clips["Move"]?.tracks[0]?.node).toBe(1)
+  }),
+)

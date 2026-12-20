@@ -967,7 +967,20 @@ const sceneOf = (
 // node of the same name.
 const clipsOf = (document: Document): Result.Result<ClipSet, InvalidGltfError> => {
   const root = document.getRoot()
-  const nodes = root.listNodes()
+  // The model reader numbers nodes depth-first from the scene; generated names ("node 3", "Arm [2]")
+  // carry that number, so the clip file must number the same way or a name could mean another node.
+  const nodes: Array<Node> = []
+  const seen = new Set<Node>()
+  const visit = (node: Node) => {
+    if (seen.has(node)) return
+    seen.add(node)
+    nodes.push(node)
+    for (const child of node.listChildren()) visit(child)
+  }
+  const scene = root.getDefaultScene() ?? root.listScenes()[0]
+  if (scene !== undefined) for (const node of scene.listChildren()) visit(node)
+  else for (const node of root.listNodes()) if (node.getParentNode() === null) visit(node)
+  for (const node of root.listNodes()) if (!seen.has(node)) nodes.push(node)
   const names = keysOf(
     nodes.map((node) => node.getName()),
     "node",
