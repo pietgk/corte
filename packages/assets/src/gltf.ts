@@ -858,6 +858,12 @@ const trackOf = (
     return Result.succeed(undefined)
   }
   const [keys, values] = [valuesOf(input), valuesOf(output)]
+  // Key times are one scalar each; a clip with none, or with more components, has no timeline to sample.
+  if (keys.size !== 1 || keys.count === 0) {
+    return Result.fail(
+      new InvalidGltfError({ issue: `Clip "${clip}" needs one scalar time for each key, and at least one key.` }),
+    )
+  }
   // A cubic spline stores an in-tangent, a value and an out-tangent for each key.
   const factor = sampler.getInterpolation() === "CUBICSPLINE" ? 3 : 1
   if (path === "weights") {

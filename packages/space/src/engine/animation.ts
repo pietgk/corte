@@ -73,13 +73,11 @@ const between = (path: Track["path"], from: Values, to: Values, t: number): Valu
   return Array.from(quat.slerp(quat.create(), quat.fromValues(ax, ay, az, aw), quat.fromValues(bx, by, bz, bw), t))
 }
 
-interface ClipSample {
-  readonly clip: string
-  /** A clip file's key after capture, or the file or clip set a pose names before capture. */
+// One clip of a pose's playback, as the pose schema states it, with `from` widened: a captured pose
+// names a clip file by its resource key, and an authored one names the file or clip set itself.
+type PosePlayback = NonNullable<Pose["animation"]>
+type ClipSample = Omit<Extract<PosePlayback, { readonly clip: string }>, "from"> & {
   readonly from?: string | ClipFile | ClipSet
-  readonly time: number
-  readonly loop?: boolean
-  readonly weight?: number
 }
 export type ClipPlay = ClipSample | ReadonlyArray<ClipSample>
 // Captured models name a clip file by its resource key; authored poses name a ClipFile or ClipSet.

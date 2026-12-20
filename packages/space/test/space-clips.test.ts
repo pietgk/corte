@@ -9,6 +9,7 @@ import type { Controls } from "../src/engine/animation.ts"
 import * as Gpu from "../src/engine/gpu.ts"
 import { inspectWorld } from "../src/engine/inspect.ts"
 import { pose } from "../src/engine/pose.ts"
+import { InstanceOffsets } from "../src/internal/generated/space-native.ts"
 import { Using, UseId } from "../../core/src/pixels/sources.ts"
 
 const node = (name: string, parent: number): Space.ModelNode => ({
@@ -239,13 +240,13 @@ it.effect("captures a clip file as a resource key in a view, once for every clip
 
 // A GPU that accepts every frame and keeps what it was handed, so the renderer runs without a device.
 const recording = () => {
-  const frames: Array<ReadonlyArray<unknown>> = []
+  const frames: Array<ReadonlyArray<{ readonly rows: Float32Array }>> = []
   const gpu = Gpu.Gpu.of({
     stage: Effect.sync(() => ({
       addMesh: () => Effect.succeed(0),
       addTexture: () => Effect.succeed(0),
       addPanorama: () => Effect.succeed(0),
-      render: (canvas: Pixels.Canvas, drawn: ReadonlyArray<unknown>) =>
+      render: (canvas: Pixels.Canvas, drawn: ReadonlyArray<{ readonly rows: Float32Array }>) =>
         Effect.sync(() => {
           frames.push(drawn)
           canvas.rgba.fill(255)
@@ -267,25 +268,41 @@ it.effect("renders a model playing a clip from another file through the prepared
     yield* fs.writeFile(modelPath, yield* Effect.promise(() => new WebIO().writeBinary(document)))
     const clipPath = path.join(directory, "performance.glb")
     yield* fs.writeFile(clipPath, yield* bytesOf(performance().document))
-    const { gpu, frames } = recording()
     const actor = Assets.model(modelPath)
     const wave = Assets.clip(clipPath)
-    const Stage = Space.view({
-      name: "RendererClip",
-      view: (h) => h.world.camera(camera).children(h.mesh(actor).animation({ clip: "Step", from: wave, time: 0.5 })),
-    })
-    const Picture = Video.view({ name: "RendererClipPicture", view: (h) => h.space(Stage(h, {})) })
-    const assets = yield* Assets.load(fonts, { fps: 24, width: 8 }).pipe(Effect.provideService(Gpu.Gpu, gpu))
-    const { scene } = yield* VideoUI.prerender(Picture, {}, { width: 8, height: 8 }).pipe(
-      Effect.provideService(Using, assets[UseId]),
-    )
-    const part = scene.root.children[0]
-    if (part?._tag !== "Pixels") return yield* Effect.die("Expected a world")
-    const drawer = assets.sources.get(part.source)
-    if (drawer === undefined) return yield* Effect.die("Expected a prepared world")
-    yield* drawer.fill({ width: 8, height: 8, rgba: new Uint8Array(256) }, part.params)
-    expect(frames).toHaveLength(1)
-    expect(frames[0]?.length).toBeGreaterThan(0)
+    // The first instance's X translation as the renderer drew it, for the stage with or without the clip.
+    const drawnX = (playing: boolean) =>
+      Effect.gen(function* () {
+        const { gpu, frames } = recording()
+        const Stage = Space.view({
+          name: playing ? "RendererClip" : "RendererRest",
+          view: (h) =>
+            h.world
+              .camera(camera)
+              .children(playing ? h.mesh(actor).animation({ clip: "Step", from: wave, time: 0.5 }) : h.mesh(actor)),
+        })
+        const Picture = Video.view({
+          name: playing ? "RendererClipPicture" : "RendererRestPicture",
+          view: (h) => h.space(Stage(h, {})),
+        })
+        const assets = yield* Assets.load(fonts, { fps: 24, width: 8 }).pipe(Effect.provideService(Gpu.Gpu, gpu))
+        const { scene } = yield* VideoUI.prerender(Picture, {}, { width: 8, height: 8 }).pipe(
+          Effect.provideService(Using, assets[UseId]),
+        )
+        const part = scene.root.children[0]
+        if (part?._tag !== "Pixels") return yield* Effect.die("Expected a world")
+        const drawer = assets.sources.get(part.source)
+        if (drawer === undefined) return yield* Effect.die("Expected a prepared world")
+        yield* drawer.fill({ width: 8, height: 8, rgba: new Uint8Array(256) }, part.params)
+        expect(frames).toHaveLength(1)
+        const first = frames[0]?.[0]
+        if (first === undefined) return yield* Effect.die("Expected a drawn instance")
+        return first.rows[InstanceOffsets.modelX + 3] ?? Number.NaN
+      })
+    // Step moves Arm one unit along X from its rest pose, and holds that key at 0.5 seconds.
+    const rest = yield* drawnX(false)
+    const moved = yield* drawnX(true)
+    expect(moved - rest).toBeCloseTo(1, 5)
   }).pipe(Effect.scoped, Effect.provide(services)),
 )
 
