@@ -3,7 +3,7 @@ import { Document, Format, WebIO } from "@gltf-transform/core"
 import { Effect, FileSystem, Path } from "effect"
 import { Assets, Space } from "corte-video"
 import { services } from "../../../tests/support.ts"
-import { bytesOf, performance } from "../../../tests/fixtures/clip-files.ts"
+import { bytesOf, performance, readClips } from "../../../tests/fixtures/clip-files.ts"
 import { glbClips, gltfClips } from "../src/gltf.ts"
 
 it.effect("reads a clip file on its own: node names, clips, tracks and interpolation", () =>
@@ -141,6 +141,34 @@ it.effect("names unnamed nodes in the order a model numbers them, not in documen
     const clips = yield* bytesOf(document).pipe(Effect.flatMap((bytes) => glbClips(bytes)))
     expect(clips.nodes).toEqual(["node 0", "node 1"])
     expect(clips.clips["Move"]?.tracks[0]?.node).toBe(1)
+  }),
+)
+
+it.effect("keeps a scene node's name and numbers an off-scene node that shares it by its own position", () =>
+  Effect.gen(function* () {
+    // Node names are the scene's first, so the scene's Arm keeps its name and the off-scene Arm,
+    // second in the document, is numbered by its place among all nodes.
+    const document = new Document()
+    const offScene = document.createNode("Arm")
+    const sceneArm = document.createNode("Arm")
+    document.createScene().addChild(sceneArm)
+    document.createScene("Other").addChild(offScene)
+    const buffer = document.createBuffer()
+    const times = document.createAccessor().setBuffer(buffer).setType("SCALAR").setArray(Float32Array.of(0, 1))
+    const values = document
+      .createAccessor()
+      .setBuffer(buffer)
+      .setType("VEC3")
+      .setArray(Float32Array.of(0, 0, 0, 1, 0, 0))
+    const sampler = document.createAnimationSampler().setInput(times).setOutput(values)
+    document
+      .createAnimation("Move")
+      .addSampler(sampler)
+      .addChannel(
+        document.createAnimationChannel().setTargetNode(offScene).setTargetPath("translation").setSampler(sampler),
+      )
+    const clips = yield* readClips(document)
+    expect(clips.nodes).toEqual(["Arm", "Arm [1]"])
   }),
 )
 
