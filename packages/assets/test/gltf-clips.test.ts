@@ -143,3 +143,28 @@ it.effect("names unnamed nodes in the order a model numbers them, not in documen
     expect(clips.clips["Move"]?.tracks[0]?.node).toBe(1)
   }),
 )
+
+it.effect("refuses a translation track whose values don't fit its keys, instead of inventing motion", () =>
+  Effect.gen(function* () {
+    const document = new Document()
+    const buffer = document.createBuffer()
+    const accessor = (type: "SCALAR" | "VEC3", values: ReadonlyArray<number>) =>
+      document.createAccessor().setBuffer(buffer).setType(type).setArray(Float32Array.from(values))
+    const node = document.createNode("Arm")
+    document.createScene().addChild(node)
+    // Two keys need two VEC3 values; this one holds a single VEC3 and a lone number.
+    const sampler = document
+      .createAnimationSampler()
+      .setInput(accessor("SCALAR", [0, 1]))
+      .setOutput(accessor("VEC3", [0, 0, 0, 1]))
+    document
+      .createAnimation("Short")
+      .addSampler(sampler)
+      .addChannel(
+        document.createAnimationChannel().setTargetNode(node).setTargetPath("translation").setSampler(sampler),
+      )
+    const bad = yield* Effect.flip(bytesOf(document).pipe(Effect.flatMap((bytes) => glbClips(bytes))))
+    expect(bad).toMatchObject({ _tag: "InvalidGltfError" })
+    expect(bad.message).toContain("translation values for its 2 keys")
+  }),
+)

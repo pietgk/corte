@@ -147,6 +147,22 @@ const CapturedPlayback = Schema.Union([
   Schema.Array(Schema.Struct({ ...clipFields, from: Schema.optionalKey(Schema.NonEmptyString) })),
 ])
 
+/** One node's edits: its own layer and transform, visibility and morph weights, shared by a pose and a captured pose. */
+const posedNode = <P extends Schema.Top>(playback: P) =>
+  Schema.Struct({
+    /** Mix over the inherited pose on just this node and its descendants. */
+    animation: Schema.optionalKey(playback),
+    position: placed.position,
+    anchor: placed.anchor,
+    slide: placed.slide,
+    hinge: placed.hinge,
+    rotation: placed.rotation,
+    scale: placed.scale,
+    visible: Schema.optionalKey(Schema.Boolean),
+    /** Absolute weights by target key, usually 0 to 1. Values outside that range extrapolate. */
+    morphs: Schema.optionalKey(Schema.Record(Schema.NonEmptyString, Schema.Finite)),
+  })
+
 /**
  * Animation and local node edits for one copy of a model. Set either directly with
  * `h.mesh(model).animation({ clip, time })` or `.nodes({ Lid: { visible: false } })`.
@@ -183,44 +199,12 @@ export const Pose = Schema.Struct({
    */
   animation: Schema.optionalKey(Playback),
   /** Replace local transform channels and individual morph weights after sampling the clip. Hiding a node hides its subtree. */
-  nodes: Schema.optionalKey(
-    Schema.Record(
-      Schema.NonEmptyString,
-      Schema.Struct({
-        /** Mix over the inherited pose on just this node and its descendants. */
-        animation: Schema.optionalKey(Playback),
-        position: placed.position,
-        anchor: placed.anchor,
-        slide: placed.slide,
-        hinge: placed.hinge,
-        rotation: placed.rotation,
-        scale: placed.scale,
-        visible: Schema.optionalKey(Schema.Boolean),
-        /** Absolute weights by target key, usually 0 to 1. Values outside that range extrapolate. */
-        morphs: Schema.optionalKey(Schema.Record(Schema.NonEmptyString, Schema.Finite)),
-      }),
-    ),
-  ),
+  nodes: Schema.optionalKey(Schema.Record(Schema.NonEmptyString, posedNode(Playback))),
 })
 export type Pose = typeof Pose.Type
 
 // What a world carries after capture: each clip's `from` is the key of its loaded clip resource.
 export const CapturedPose = Schema.Struct({
   animation: Schema.optionalKey(CapturedPlayback),
-  nodes: Schema.optionalKey(
-    Schema.Record(
-      Schema.NonEmptyString,
-      Schema.Struct({
-        animation: Schema.optionalKey(CapturedPlayback),
-        position: placed.position,
-        anchor: placed.anchor,
-        slide: placed.slide,
-        hinge: placed.hinge,
-        rotation: placed.rotation,
-        scale: placed.scale,
-        visible: Schema.optionalKey(Schema.Boolean),
-        morphs: Schema.optionalKey(Schema.Record(Schema.NonEmptyString, Schema.Finite)),
-      }),
-    ),
-  ),
+  nodes: Schema.optionalKey(Schema.Record(Schema.NonEmptyString, posedNode(CapturedPlayback))),
 })
