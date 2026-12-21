@@ -17,7 +17,7 @@ Run the example from the repository root:
 bun run corte strip examples/clip-file/Hop.ts --samples 6 --output out/clip-file-strip.png
 ```
 
-The contact sheet shows the square rising at about 0.4 seconds and back by about 0.8 seconds.
+The square rises to its peak at 0.5 seconds and lands back where it started at 1 second, then the clip loops.
 
 To play any other clip file on a model, its node names must match the model's. A node the clip moves
 but the model lacks is an error that names it, not a silent skip. The full rules are under "Playing a
