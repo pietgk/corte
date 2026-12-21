@@ -1,5 +1,7 @@
 import {
   type Accessor,
+  type Animation,
+  type AnimationChannel,
   type Document,
   type GLTF,
   type JSONDocument,
@@ -32,7 +34,7 @@ import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import { mat3, mat4, type ReadonlyMat4, vec3 } from "gl-matrix"
 import type { ModelNode, ModelScene, Mesh, Surface } from "./mesh-data.ts"
-import { type Clip, type Skin, type Track, InvalidGltfError } from "./meshes.ts"
+import { type Clip, type ClipSet, type Skin, type Track, InvalidGltfError } from "./meshes.ts"
 import { atNode, decodeObjects } from "./gltf-objects.ts"
 import { blend, laysBy, smoothNormals, type MorphGeometry as Morph } from "./mesh-geometry.ts"
 import { parse, unreadable } from "./mesh-parser.ts"
@@ -815,17 +817,114 @@ const skinOf = (
   return { joints, weights, jointNodes, inverseBind: Float32Array.from(inverseBind) }
 }
 
-// Reserve all unique names first, even ones that look like generated keys.
-const keysOf = (items: ReadonlyArray<string>, kind: string) => {
+// Reserve all unique names first, even ones that look like generated keys. `taken` holds keys an
+// earlier list already owns, and `start` numbers generated keys from that list's position.
+const keysOf = (items: ReadonlyArray<string>, kind: string, taken: ReadonlySet<string> = new Set(), start = 0) => {
   const counts = new Map<string, number>()
   for (const name of items) counts.set(name, (counts.get(name) ?? 0) + 1)
   return items.map((name, index) => {
-    if (name !== "" && counts.get(name) === 1) return name
-    let key = name === "" ? `${kind} ${index}` : `${name} [${index}]`
-    while (counts.has(key)) key += "#"
+    if (name !== "" && counts.get(name) === 1 && !taken.has(name)) return name
+    const position = index + start
+    let key = name === "" ? `${kind} ${position}` : `${name} [${position}]`
+    while (counts.has(key) || taken.has(key)) key += "#"
     counts.set(key, 1)
     return key
   })
+}
+
+// A model's own clip knows its node's morph targets; a clip file infers each weights track's
+// target count from the keys and output size.
+type MorphTargets = { readonly count: number; readonly name: string | undefined } | "infer"
+
+const trackOf = (
+  clip: string,
+  channel: AnimationChannel,
+  numbered: ReadonlyMap<Node, number>,
+  morphs: (target: number) => MorphTargets,
+): Result.Result<Track | undefined, InvalidGltfError> => {
+  const node = channel.getTargetNode()
+  const path = channel.getTargetPath()
+  const sampler = channel.getSampler()
+  const input = sampler?.getInput() ?? null
+  const output = sampler?.getOutput() ?? null
+  const target = node === null ? undefined : numbered.get(node)
+  if (
+    sampler === null ||
+    input === null ||
+    output === null ||
+    target === undefined ||
+    (path !== "translation" && path !== "rotation" && path !== "scale" && path !== "weights")
+  ) {
+    return Result.succeed(undefined)
+  }
+  const [keys, values] = [valuesOf(input), valuesOf(output)]
+  // Key times are one scalar each; a clip with none, or with more components, has no timeline to sample.
+  if (keys.size !== 1 || keys.count === 0) {
+    return Result.fail(
+      new InvalidGltfError({ issue: `Clip "${clip}" needs one scalar time for each key, and at least one key.` }),
+    )
+  }
+  // A cubic spline stores an in-tangent, a value and an out-tangent for each key.
+  const factor = sampler.getInterpolation() === "CUBICSPLINE" ? 3 : 1
+  if (path === "weights") {
+    const targets = morphs(target)
+    if (targets === "infer") {
+      if (keys.count === 0 || values.size !== 1 || values.count === 0 || values.count % (keys.count * factor) !== 0) {
+        return Result.fail(
+          new InvalidGltfError({
+            issue: `Clip "${clip}" needs morph weights in whole targets for each key. Check the output count and keys.`,
+          }),
+        )
+      }
+    } else {
+      const expected = keys.count * targets.count * factor
+      if (targets.count === 0 || keys.count === 0 || values.size !== 1 || values.count !== expected) {
+        return Result.fail(
+          new InvalidGltfError({
+            issue: `Clip "${clip}" needs ${expected} scalar morph weights for "${targets.name}". Check the target count and keys.`,
+          }),
+        )
+      }
+    }
+  }
+  const times = Float32Array.from({ length: keys.count }, (_, item) => keys.value(item, 0))
+  const samples = Float32Array.from({ length: values.count * values.size }, (_, at) =>
+    values.value(Math.floor(at / values.size), at % values.size),
+  )
+  // Sampling reads values by key without checking them, so a malformed track is refused here.
+  const width = path === "rotation" ? 4 : path === "weights" ? 1 : 3
+  const sound =
+    samples.every(Number.isFinite) && times.every((t, i) => Number.isFinite(t) && t >= 0 && t > (times[i - 1] ?? -1))
+  if (path !== "weights" && (values.size !== width || values.count !== keys.count * factor)) {
+    return Result.fail(
+      new InvalidGltfError({
+        issue: `Clip "${clip}" needs ${keys.count * factor} ${width}-number ${path} values for its ${keys.count} keys. Check the output count and keys.`,
+      }),
+    )
+  }
+  if (!sound) {
+    return Result.fail(
+      new InvalidGltfError({ issue: `Clip "${clip}" needs finite ${path} values and increasing key times.` }),
+    )
+  }
+  return Result.succeed({ node: target, path, times, values: samples, interpolation: sampler.getInterpolation() })
+}
+
+const clipOfAnimation = (
+  animation: Animation,
+  numbered: ReadonlyMap<Node, number>,
+  morphs: (target: number) => MorphTargets,
+): Result.Result<Clip | undefined, InvalidGltfError> => {
+  const tracks: Array<Track> = []
+  let duration = 0
+  for (const channel of animation.listChannels()) {
+    const track = trackOf(animation.getName(), channel, numbered, morphs)
+    if (Result.isFailure(track)) return Result.fail(track.failure)
+    if (track.success === undefined) continue
+    duration = Math.max(duration, track.success.times.at(-1) ?? 0)
+    tracks.push(track.success)
+  }
+  return Result.succeed(tracks.length > 0 ? { duration, tracks } : undefined)
 }
 
 const sceneOf = (
@@ -864,55 +963,12 @@ const sceneOf = (
   }))
   const clips = new Map<string, Clip>()
   for (const [index, animation] of animations.entries()) {
-    const tracks: Array<Track> = []
-    let duration = 0
-    for (const channel of animation.listChannels()) {
-      const node = channel.getTargetNode()
-      const path = channel.getTargetPath()
-      const sampler = channel.getSampler()
-      const input = sampler?.getInput() ?? null
-      const output = sampler?.getOutput() ?? null
-      const target = node === null ? undefined : numbered.get(node)
-      if (
-        sampler === null ||
-        input === null ||
-        output === null ||
-        target === undefined ||
-        (path !== "translation" && path !== "rotation" && path !== "scale" && path !== "weights")
-      ) {
-        continue
-      }
-      const [keys, values] = [valuesOf(input), valuesOf(output)]
-      if (path === "weights") {
-        const count = hierarchy[target]?.morphs?.length ?? 0
-        const expected = keys.count * count * (sampler.getInterpolation() === "CUBICSPLINE" ? 3 : 1)
-        if (count === 0 || keys.count === 0 || values.size !== 1 || values.count !== expected) {
-          return Result.fail(
-            new InvalidGltfError({
-              issue: `Clip "${animation.getName()}" needs ${expected} scalar morph weights for "${hierarchy[target]?.name}". Check the target count and keys.`,
-            }),
-          )
-        }
-      }
-      const times = Float32Array.from({ length: keys.count }, (_, item) => keys.value(item, 0))
-      const samples = Float32Array.from({ length: values.count * values.size }, (_, at) =>
-        values.value(Math.floor(at / values.size), at % values.size),
-      )
-      if (
-        path === "weights" &&
-        (!samples.every(Number.isFinite) ||
-          !times.every((t, i) => Number.isFinite(t) && t >= 0 && t > (times[i - 1] ?? -1)))
-      ) {
-        return Result.fail(
-          new InvalidGltfError({
-            issue: `Clip "${animation.getName()}" needs finite morph weights and increasing key times.`,
-          }),
-        )
-      }
-      duration = Math.max(duration, times.at(-1) ?? 0)
-      tracks.push({ node: target, path, times, values: samples, interpolation: sampler.getInterpolation() })
-    }
-    if (tracks.length > 0) clips.set(clipNames[index] ?? animation.getName(), { duration, tracks })
+    const clip = clipOfAnimation(animation, numbered, (target) => ({
+      count: hierarchy[target]?.morphs?.length ?? 0,
+      name: hierarchy[target]?.name,
+    }))
+    if (Result.isFailure(clip)) return Result.fail(clip.failure)
+    if (clip.success !== undefined) clips.set(clipNames[index] ?? animation.getName(), clip.success)
   }
   return Result.succeed({
     nodes: hierarchy,
@@ -922,14 +978,64 @@ const sceneOf = (
   })
 }
 
+// A clip file read on its own: every node it holds, in the model's order (the scene's depth-first,
+// then the rest in document order), and each animation's tracks bound to those nodes. Its nodes need no mesh or scene: a channel binds to the model's
+// node of the same name.
+const clipsOf = (document: Document): Result.Result<ClipSet, InvalidGltfError> => {
+  const root = document.getRoot()
+  // The model reader numbers nodes depth-first from the scene; generated names ("node 3", "Arm [2]")
+  // carry that number, so the clip file must number the same way or a name could mean another node.
+  const nodes: Array<Node> = []
+  const seen = new Set<Node>()
+  const visit = (node: Node) => {
+    if (seen.has(node)) return
+    seen.add(node)
+    nodes.push(node)
+    for (const child of node.listChildren()) visit(child)
+  }
+  const scene = root.getDefaultScene() ?? root.listScenes()[0]
+  if (scene !== undefined) for (const node of scene.listChildren()) visit(node)
+  else for (const node of root.listNodes()) if (node.getParentNode() === null) visit(node)
+  // Names of the scene's nodes come first, so nodes outside it can't rename them.
+  const reachable = nodes.length
+  for (const node of root.listNodes()) if (!seen.has(node)) nodes.push(node)
+  const reachableNames = keysOf(
+    nodes.slice(0, reachable).map((node) => node.getName()),
+    "node",
+  )
+  const names = [
+    ...reachableNames,
+    ...keysOf(
+      nodes.slice(reachable).map((node) => node.getName()),
+      "node",
+      new Set(reachableNames),
+      reachable,
+    ),
+  ]
+  const numbered = new Map(nodes.map((node, index) => [node, index]))
+  const animations = root.listAnimations()
+  const clipNames = keysOf(
+    animations.map((clip) => clip.getName()),
+    "clip",
+  )
+  const clips = new Map<string, Clip>()
+  for (const [index, animation] of animations.entries()) {
+    const clip = clipOfAnimation(animation, numbered, () => "infer")
+    if (Result.isFailure(clip)) return Result.fail(clip.failure)
+    if (clip.success !== undefined) clips.set(clipNames[index] ?? animation.getName(), clip.success)
+  }
+  if (clips.size === 0) return Result.fail(new InvalidGltfError({ issue: "The glTF has no animation clips to play" }))
+  return Result.succeed({ nodes: names, clips: Object.fromEntries(clips) })
+}
+
 const ascii = (bytes: Uint8Array, start: number, length: number) =>
   String.fromCharCode(...bytes.subarray(start, start + length))
 
 /**
- * A mesh from a binary glTF file, a GLB: its JSON and its one binary buffer, in one file, and any
- * picture it names beside it, read by `beside`.
+ * Reads a binary glTF file, a GLB: its JSON and its one binary buffer, in one file, and any
+ * picture or buffer it names beside it, read by `beside`.
  */
-export const glb = Effect.fnUntraced(function* <E = never, R = never>(bytes: Uint8Array, beside?: Beside<E, R>) {
+const readGlb = Effect.fnUntraced(function* <E, R>(bytes: Uint8Array, beside: Beside<E, R> | undefined) {
   if (bytes.length < 20 || ascii(bytes, 0, 4) !== "glTF") {
     return yield* gltfError("This isn't a GLB: it doesn't start with glTF")
   }
@@ -939,19 +1045,47 @@ export const glb = Effect.fnUntraced(function* <E = never, R = never>(bytes: Uin
     try: () => new Held().binaryToJSON(aligned),
     catch: (cause) => gltfError(`The GLB couldn't be read: ${unreadable(cause)}`),
   })
-  const document = yield* documentOf(held, beside)
+  return yield* documentOf(held, beside)
+})
+
+/** Reads a glTF file's JSON, with the resources `beside` supplies. */
+const readGltf = Effect.fnUntraced(function* <E, R>(json: string, beside: Beside<E, R> | undefined) {
+  const parsed = yield* decodeGltfJson(json).pipe(
+    Effect.mapError(({ message }) => gltfError(`This JSON isn't glTF: ${message}`)),
+  )
+  return yield* documentOf({ json: parsed, resources: {} }, beside)
+})
+
+/**
+ * A mesh from a binary glTF file, a GLB: its JSON and its one binary buffer, in one file, and any
+ * picture it names beside it, read by `beside`.
+ */
+export const glb = Effect.fnUntraced(function* <E = never, R = never>(bytes: Uint8Array, beside?: Beside<E, R>) {
+  const document = yield* readGlb(bytes, beside)
   return yield* parse(gltfError, () => fromDocument(document))
 })
 
 /**
- * A mesh from a glTF file's JSON. Its buffers are embedded as data URIs, or `beside` reads the
- * ones it names by URI, such as a `.bin` beside it, and its pictures, and may fail with errors of
- * its own.
+ * The clips of a binary glTF file, a GLB, read on its own: its node names and clips, whose tracks
+ * bind to a model's nodes by name.
+ */
+export const glbClips = Effect.fnUntraced(function* <E = never, R = never>(bytes: Uint8Array, beside?: Beside<E, R>) {
+  const { document } = yield* readGlb(bytes, beside)
+  return yield* parse(gltfError, () => clipsOf(document))
+})
+
+/**
+ * The clips of a glTF file's JSON, read on its own, as `glbClips` reads a binary one.
+ */
+export const gltfClips = Effect.fnUntraced(function* <E = never, R = never>(json: string, beside?: Beside<E, R>) {
+  const { document } = yield* readGltf(json, beside)
+  return yield* parse(gltfError, () => clipsOf(document))
+})
+
+/**
+ * A mesh from a glTF file's JSON, read by `beside` for the resources it names beside it.
  */
 export const gltf = Effect.fnUntraced(function* <E = never, R = never>(json: string, beside?: Beside<E, R>) {
-  const parsed = yield* decodeGltfJson(json).pipe(
-    Effect.mapError(({ message }) => gltfError(`This JSON isn't glTF: ${message}`)),
-  )
-  const document = yield* documentOf({ json: parsed, resources: {} }, beside)
+  const document = yield* readGltf(json, beside)
   return yield* parse(gltfError, () => fromDocument(document))
 })
